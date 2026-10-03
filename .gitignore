@@ -1,0 +1,8 @@
+/build/
+/build-mingw/
+/out/
+/.vs/
+*.user
+*.suo
+*.VC.db
+logs/

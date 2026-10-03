@@ -1,93 +1,62 @@
 # SSDWarden
 
+SSDWarden is a narrow, offline Windows/WinPE x64 utility for inspecting SATA SSDs and NVMe SSDs. The current milestone is a **read-only MVP** with a compile-time Safe/Test Mode.
 
+The complete product requirements are in [`SSD_TOOL_SPEC.md`](SSD_TOOL_SPEC.md). Implementation status, safety boundaries, and the next safe development step are tracked in [`DEVELOPMENT.md`](DEVELOPMENT.md).
+Low-level read decisions are recorded in [`docs/PROTOCOL_NOTES.md`](docs/PROTOCOL_NOTES.md), and the VM smoke-test checklist is in [`docs/VMWARE_TEST_PLAN.md`](docs/VMWARE_TEST_PLAN.md).
 
-## Getting started
+## Current safety boundary
 
-To make it easy for you to get started with GitLab, here's a list of recommended next steps.
+- No destructive ATA or NVMe command is present in the source tree.
+- `SSDW_SAFE_TEST_MODE=1` is defined for the application target.
+- The erase-area button only records a proposed operation in the log.
+- Unsupported, ambiguous, removable, USB, HDD, RAID, and other out-of-scope devices are never promoted to an erase-capable target.
+- The application does not contain HTTP, update, download, or web-scraping code.
 
-Already a pro? Just edit this README.md and make it your own. Want to make it easy? [Use the template at the bottom](#editing-this-readme)!
+## Build prerequisites
 
-## Add your files
+- Windows 10 or 11 x64
+- Visual Studio 2022 Build Tools with the Desktop C++ workload
+- Windows 10/11 SDK
+- CMake 3.24 or newer
 
-* [Create](https://docs.gitlab.com/user/project/repository/web_editor/#create-a-file) or [upload](https://docs.gitlab.com/user/project/repository/web_editor/#upload-a-file) files
-* [Add files using the command line](https://docs.gitlab.com/topics/git/add_files/#add-files-to-a-git-repository) or push an existing Git repository with the following command:
+Build from an x64 Native Tools command prompt:
 
+```powershell
+cmake -S . -B build -A x64
+cmake --build build --config Release
+ctest --test-dir build -C Release --output-on-failure
 ```
-cd existing_repo
-git remote add origin http://localhost:8929/shira/ssdwarden.git
-git branch -M main
-git push -uf origin main
+
+The executable is produced under `build/Release/SSDWarden.exe`. It requests administrator elevation through its manifest. The local endurance database is copied to `data/endurance.db` beside the executable.
+
+For a compile/test cross-check from Ubuntu WSL with MinGW-w64:
+
+```bash
+cmake -S . -B build-mingw -G Ninja \
+  -DCMAKE_TOOLCHAIN_FILE=cmake/toolchains/mingw-w64-x64.cmake \
+  -DCMAKE_BUILD_TYPE=Release
+cmake --build build-mingw
+ctest --test-dir build-mingw --output-on-failure
 ```
 
-## Integrate with your tools
+MinGW is useful for compile-time validation and producing a Windows x64 executable. The final release must still be rebuilt with MSVC/Windows SDK and exercised on Windows/WinPE because storage header coverage and driver behavior can differ.
 
-* [Set up project integrations](http://localhost:8929/shira/ssdwarden/-/settings/integrations)
+The build also produces `ssdw_controller_probe.exe`, a developer-only headless probe. Run it from an elevated terminal to exercise the same read-only controller backend and print a short result. It has no erase command path.
 
-## Collaborate with your team
+```powershell
+.\build-mingw\ssdw_controller_probe.exe
+```
 
-* [Invite team members and collaborators](https://docs.gitlab.com/user/project/members/)
-* [Create a new merge request](https://docs.gitlab.com/user/project/merge_requests/creating_merge_requests/)
-* [Automatically close issues from merge requests](https://docs.gitlab.com/user/project/issues/managing_issues/#closing-issues-automatically)
-* [Enable merge request approvals](https://docs.gitlab.com/user/project/merge_requests/approvals/)
-* [Set auto-merge](https://docs.gitlab.com/user/project/merge_requests/auto_merge/)
+The probe reports ATA Security state (`enabled`, `locked`, `frozen`, attempt counter) and NVMe namespace/format scope plus the Sanitize Status log when the controller advertises Sanitize support. If Windows denies administrator access, the probe exits before opening a physical disk.
 
-## Test and Deploy
+## Database tooling
 
-Use the built-in continuous integration in GitLab.
+The runtime application only reads the generated local database. It never accesses the network.
 
-* [Get started with GitLab CI/CD](https://docs.gitlab.com/ci/quick_start/)
-* [Analyze your code for known vulnerabilities with Static Application Security Testing (SAST)](https://docs.gitlab.com/user/application_security/sast/)
-* [Deploy to Kubernetes, Amazon EC2, or Amazon ECS using Auto Deploy](https://docs.gitlab.com/topics/autodevops/requirements/)
-* [Use pull-based deployments for improved Kubernetes management](https://docs.gitlab.com/user/clusters/agent/)
-* [Set up protected environments](https://docs.gitlab.com/ci/environments/protected_environments/)
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/endurance-db/validate-db.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File tools/endurance-db/build-db.ps1
+```
 
-***
-
-# Editing this README
-
-When you're ready to make this README your own, just edit this file and use the handy template below (or feel free to structure it however you want - this is just a starting point!). Thanks to [makeareadme.com](https://www.makeareadme.com/) for this template.
-
-## Suggestions for a good README
-
-Every project is different, so consider which of these sections apply to yours. The sections used in the template are suggestions for most open source projects. Also keep in mind that while a README can be too long and detailed, too long is better than too short. If you think your README is too long, consider utilizing another form of documentation rather than cutting out information.
-
-## Name
-Choose a self-explaining name for your project.
-
-## Description
-Let people know what your project can do specifically. Provide context and add a link to any reference visitors might be unfamiliar with. A list of Features or a Background subsection can also be added here. If there are alternatives to your project, this is a good place to list differentiating factors.
-
-## Badges
-On some READMEs, you may see small images that convey metadata, such as whether or not all the tests are passing for the project. You can use Shields to add some to your README. Many services also have instructions for adding a badge.
-
-## Visuals
-Depending on what you are making, it can be a good idea to include screenshots or even a video (you'll frequently see GIFs rather than actual videos). Tools like ttygif can help, but check out Asciinema for a more sophisticated method.
-
-## Installation
-Within a particular ecosystem, there may be a common way of installing things, such as using Yarn, NuGet, or Homebrew. However, consider the possibility that whoever is reading your README is a novice and would like more guidance. Listing specific steps helps remove ambiguity and gets people to using your project as quickly as possible. If it only runs in a specific context like a particular programming language version or operating system or has dependencies that have to be installed manually, also add a Requirements subsection.
-
-## Usage
-Use examples liberally, and show the expected output if you can. It's helpful to have inline the smallest example of usage that you can demonstrate, while providing links to more sophisticated examples if they are too long to reasonably include in the README.
-
-## Support
-Tell people where they can go to for help. It can be any combination of an issue tracker, a chat room, an email address, etc.
-
-## Roadmap
-If you have ideas for releases in the future, it is a good idea to list them in the README.
-
-## Contributing
-State if you are open to contributions and what your requirements are for accepting them.
-
-For people who want to make changes to your project, it's helpful to have some documentation on how to get started. Perhaps there is a script that they should run or some environment variables that they need to set. Make these steps explicit. These instructions could also be useful to your future self.
-
-You can also document commands to lint the code or run tests. These steps help to ensure high code quality and reduce the likelihood that the changes inadvertently break something. Having instructions for running tests is especially helpful if it requires external setup, such as starting a Selenium server for testing in a browser.
-
-## Authors and acknowledgment
-Show your appreciation to those who have contributed to the project.
-
-## License
-For open source projects, say how it is licensed.
-
-## Project status
-If you have run out of energy or time for your project, put a note at the top of the README saying that development has slowed down or stopped completely. Someone may choose to fork your project or volunteer to step in as a maintainer or owner, allowing your project to keep going. You can also make an explicit request for maintainers.
+Only values backed by a recorded manufacturer source belong in `tools/endurance-db/sources/models.json`. An empty database is valid and causes the UI to show `Unknown` rather than guess endurance.
