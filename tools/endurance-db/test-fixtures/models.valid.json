@@ -1,0 +1,23 @@
+[
+  {
+    "vendor": "Fixture Vendor",
+    "family": "Fixture Family",
+    "interface": "nvme",
+    "exact_models": ["FIXTURE NVME 1TB"],
+    "skus": ["FIX-1000"],
+    "aliases": ["FIXTURE-ALIAS-1TB"],
+    "nominal_capacity_gb": 1000,
+    "capacity_min_bytes": 999000000000,
+    "capacity_max_bytes": 1001000000000,
+    "rated_tbw": 600,
+    "warranty_years": 5,
+    "source": {
+      "type": "manufacturer_datasheet",
+      "title": "Synthetic official-source fixture",
+      "url": "https://example.invalid/fixture-datasheet",
+      "checked": "2026-10-03"
+    },
+    "notes": "Synthetic tooling fixture only; never shipped in data/endurance.db."
+  }
+]
+
