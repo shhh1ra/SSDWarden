@@ -185,7 +185,7 @@ void TestNvmeIdentifyAndHealth() {
     const auto parsedHealth = ssdw::ParseNvmeHealthLog(health);
     Check(parsedHealth.valid, "NVMe Health log should parse");
     Check(parsedHealth.health.temperatureCelsius == 27, "NVMe Kelvin conversion");
-    Check(parsedHealth.health.percentageUsed == 4, "NVMe percentage used");
+    Check(parsedHealth.health.percentageUsed == 4u, "NVMe percentage used");
     Check(parsedHealth.health.powerCycles == 7, "NVMe power cycles");
     Check(parsedHealth.health.powerOnHours == 99, "NVMe power-on hours");
     Check(parsedHealth.health.dataUnitsWritten == L"2", "NVMe 128-bit counter formatting");

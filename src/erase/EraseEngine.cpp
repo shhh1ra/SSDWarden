@@ -133,12 +133,15 @@ bool NvmeCommand(HANDLE handle, const UCHAR opcode, const ULONG nsid, const ULON
     std::wstring errorLogSummary = L"none";
     if (ok && returned >= errorOffset + sizeof(NVME_ERROR_INFO_LOG)) {
         const auto* nvmeError = reinterpret_cast<const NVME_ERROR_INFO_LOG*>(buffer.data() + errorOffset);
+        USHORT paramLoc = 0;
+        static_assert(sizeof(nvmeError->ParameterErrorLocation) == sizeof(paramLoc));
+        std::memcpy(&paramLoc, &nvmeError->ParameterErrorLocation, sizeof(paramLoc));
         wchar_t errBuf[128]{};
         swprintf_s(errBuf, L"status=0x%04X sqid=%u cmdid=%u paramLoc=0x%04X",
                    static_cast<unsigned int>(nvmeError->Status.AsUshort),
                    static_cast<unsigned int>(nvmeError->SQID),
                    static_cast<unsigned int>(nvmeError->CMDID),
-                   static_cast<unsigned int>(nvmeError->ParameterErrorLocation.AsUshort));
+                   static_cast<unsigned int>(paramLoc));
         errorLogSummary = std::wstring(errBuf) + L" lba=" + std::to_wstring(nvmeError->Lba) +
                           L" ns=" + std::to_wstring(nvmeError->NameSpace);
     }
@@ -404,7 +407,7 @@ EraseResult RunNvme(HANDLE disk, const EraseRequest& request, Logger& logger, co
     progress(format ? L"NVMe Format Secure Erase in progress; percentage unavailable."
                     : L"Submitting NVMe Sanitize...");
     result.commandMayBeRunning = true;
-    if (!NvmeCommand(disk, format ? NVME_ADMIN_COMMAND_FORMAT_NVM : NVME_ADMIN_COMMAND_SANITIZE,
+    if (!NvmeCommand(disk, static_cast<UCHAR>(format ? NVME_ADMIN_COMMAND_FORMAT_NVM : NVME_ADMIN_COMMAND_SANITIZE),
                       format ? 1u : 0u, dword10, format ? 86400u : 30u, logger, error)) {
         result.message = error; return result;
     }

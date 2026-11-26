@@ -184,7 +184,7 @@ void MainWindow::CreateControls() {
     diskList_ = CreateWindowExW(0, L"LISTBOX", nullptr,
                                 WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_TABSTOP | LBS_NOTIFY |
                                     LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS,
-                                0, 0, 0, 0, window_, reinterpret_cast<HMENU>(kDiskListId), instance_, nullptr);
+                                0, 0, 0, 0, window_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kDiskListId)), instance_, nullptr);
     details_ = CreateWindowExW(0, L"EDIT", nullptr,
                                WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_HSCROLL | WS_TABSTOP | ES_LEFT | ES_MULTILINE |
                                    ES_AUTOVSCROLL | ES_AUTOHSCROLL | ES_READONLY,
@@ -192,13 +192,13 @@ void MainWindow::CreateControls() {
     status_ = CreateWindowExW(0, L"STATIC", L"Starting...", WS_CHILD | WS_VISIBLE | SS_LEFT,
                               0, 0, 0, 0, window_, nullptr, instance_, nullptr);
     refreshButton_ = CreateWindowExW(0, L"BUTTON", L"Refresh", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
-                                     0, 0, 0, 0, window_, reinterpret_cast<HMENU>(kRefreshButtonId), instance_, nullptr);
+                                     0, 0, 0, 0, window_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kRefreshButtonId)), instance_, nullptr);
     planButton_ = CreateWindowExW(0, L"BUTTON", EraseEngine::Enabled() ? L"Erase SSD..." : L"Plan erase (test mode)",
                                   WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0, 0, 0, 0,
-                                  window_, reinterpret_cast<HMENU>(kPlanButtonId), instance_, nullptr);
+                                  window_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kPlanButtonId)), instance_, nullptr);
     readTestButton_ = CreateWindowExW(0, L"BUTTON", L"Disk test / Linear Read",
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0, 0, 0, 0,
-        window_, reinterpret_cast<HMENU>(kReadTestButtonId), instance_, nullptr);
+        window_, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kReadTestButtonId)), instance_, nullptr);
     for (const HWND control : {diskList_, details_, status_, refreshButton_, planButton_, readTestButton_}) {
         theme_.Apply(control);
     }
