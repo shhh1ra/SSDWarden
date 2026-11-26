@@ -1,5 +1,7 @@
 #pragma once
 
+#include "common/StorageDescriptor.h"
+
 #include <windows.h>
 #include <winioctl.h>
 
@@ -26,15 +28,6 @@ public:
 
 private:
     HANDLE handle_ = INVALID_HANDLE_VALUE;
-};
-
-struct StorageDescriptorInfo {
-    STORAGE_BUS_TYPE busType = BusTypeUnknown;
-    bool removable = false;
-    std::wstring vendor;
-    std::wstring model;
-    std::wstring firmware;
-    std::wstring serial;
 };
 
 UniqueHandle OpenPhysicalDrive(unsigned int diskNumber, DWORD access, DWORD& error);

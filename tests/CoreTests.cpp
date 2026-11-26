@@ -262,6 +262,37 @@ void TestEnduranceMatching() {
     std::filesystem::remove(path, removeError);
 }
 
+void TestEnduranceDatabaseValidation() {
+    const auto path = std::filesystem::temp_directory_path() / L"ssdw_validation_test.db";
+    const std::string prefix = "Vendor\tFamily\tnvme\tMODEL\t\t\t1000\t999000000000\t1001000000000\t";
+    const std::string suffix = "\t5\tmanufacturer_datasheet\tSource\thttps%3A%2F%2Fexample.invalid\t2026-10-15\t\n";
+    const std::string valid = prefix + "600" + suffix;
+    auto write = [&](const std::string& contents) {
+        std::ofstream output(path, std::ios::binary | std::ios::trunc);
+        output << contents;
+    };
+    ssdw::EnduranceDatabase database;
+    std::wstring error;
+    write("SSDWDB1\n" + valid);
+    Check(database.Load(path, error) && database.Entries().size() == 1, "Validation fixture loads");
+    write("SSDWDB1\n" + valid + "malformed row\n");
+    Check(!database.Load(path, error) && !error.empty() && database.Entries().empty(),
+          "Failed load publishes neither previous entries nor a valid prefix of a malformed database");
+    for (const auto* invalid : {"nan", "inf", "1e99999", "-1", "0", "600junk"}) {
+        write("SSDWDB1\n" + prefix + invalid + suffix);
+        Check(!database.Load(path, error) && database.Entries().empty(),
+              "Invalid, non-finite or non-positive TBW cannot reach matching");
+    }
+    write("SSDWDB1\n" + valid);
+    Check(database.Load(path, error) && error.empty() && database.Entries().size() == 1,
+          "Successful retry clears a prior error");
+    write("SSDWDB1\n");
+    Check(database.Load(path, error) && error.empty() && database.Entries().empty(),
+          "Empty production database remains supported");
+    std::error_code removeError;
+    std::filesystem::remove(path, removeError);
+}
+
 }  // namespace
 
 int main() {
@@ -269,6 +300,7 @@ int main() {
     TestAtaSmart();
     TestNvmeIdentifyAndHealth();
     TestEnduranceMatching();
+    TestEnduranceDatabaseValidation();
     if (failures == 0) {
         std::cout << "All SSDWarden core tests passed.\n";
         return 0;

@@ -8,6 +8,7 @@
 #include "logging/Logger.h"
 #include "nvme/NvmeDevice.h"
 
+#include <cwchar>
 #include <windows.h>
 
 namespace ssdw {
@@ -18,8 +19,13 @@ std::vector<DeviceSnapshot> DeviceEnumerator::Enumerate(const EnduranceDatabase&
     for (unsigned int diskNumber = 0; diskNumber < 64; ++diskNumber) {
         DWORD openError = ERROR_SUCCESS;
         UniqueHandle handle = OpenPhysicalDrive(diskNumber, GENERIC_READ | GENERIC_WRITE, openError);
-        bool fullAccess = handle.IsValid();
-        if (!fullAccess) {
+        const bool fullAccess = handle.IsValid();
+        bool readAccess = fullAccess;
+        if (!handle.IsValid()) {
+            handle = OpenPhysicalDrive(diskNumber, GENERIC_READ, openError);
+            readAccess = handle.IsValid();
+        }
+        if (!handle.IsValid()) {
             handle = OpenPhysicalDrive(diskNumber, 0, openError);
         }
         if (!handle.IsValid()) {
@@ -35,8 +41,9 @@ std::vector<DeviceSnapshot> DeviceEnumerator::Enumerate(const EnduranceDatabase&
         snapshot.diskNumber = diskNumber;
         snapshot.devicePath = L"\\\\.\\PhysicalDrive" + std::to_wstring(diskNumber);
         if (!fullAccess) {
-            snapshot.diagnostics.push_back(
-                L"The device opened for metadata only; protocol commands require read/write access.");
+            snapshot.diagnostics.push_back(readAccess
+                ? L"Opened read-only (GENERIC_WRITE unavailable); protocol pass-through and hardware erase are disabled."
+                : L"Opened for metadata only; read/write access is unavailable.");
         }
 
         std::wstring error;
@@ -54,6 +61,8 @@ std::vector<DeviceSnapshot> DeviceEnumerator::Enumerate(const EnduranceDatabase&
             disks.push_back(std::move(snapshot));
             continue;
         }
+        snapshot.descriptorValid = true;
+        snapshot.busType = static_cast<unsigned int>(descriptor.busType);
         snapshot.removable = descriptor.removable;
         snapshot.identity.vendor = descriptor.vendor;
         snapshot.identity.model = descriptor.model;
@@ -62,35 +71,52 @@ std::vector<DeviceSnapshot> DeviceEnumerator::Enumerate(const EnduranceDatabase&
         if (!QueryDiskLength(handle.Get(), snapshot.identity.capacityBytes, error)) {
             snapshot.diagnostics.push_back(L"Capacity query failed: " + error);
         }
+        snapshot.descriptorIdentity = snapshot.identity;
 
         bool seekPenalty = true;
         const bool seekPenaltyKnown = QuerySeekPenalty(handle.Get(), seekPenalty, error);
         if (!seekPenaltyKnown) snapshot.diagnostics.push_back(L"SSD seek-penalty query unavailable: " + error);
 
         if (snapshot.removable) {
-            snapshot.diagnostics.push_back(L"Removable storage is outside the project scope.");
+            snapshot.diagnostics.push_back(L"Removable storage is read-only in SSDWarden; hardware erase is disabled.");
         } else if (descriptor.busType == BusTypeSata) {
             snapshot.identity.interfaceType = InterfaceType::Ata;
             if (fullAccess) AtaDevice::Inspect(handle.Get(), snapshot);
             snapshot.solidStateConfirmed = snapshot.solidStateConfirmed || (seekPenaltyKnown && !seekPenalty);
             if (!snapshot.solidStateConfirmed) {
                 snapshot.diagnostics.push_back(
-                    L"SATA media was not positively identified as solid-state; destructive scope denied.");
+                    L"SATA media was not positively identified as solid-state; read-only mode enabled, hardware erase disabled.");
             }
         } else if (descriptor.busType == BusTypeNvme) {
             snapshot.identity.interfaceType = InterfaceType::Nvme;
             if (fullAccess) NvmeDevice::Inspect(handle.Get(), snapshot);
-            // NVMe protocol Identify is required before support is granted.
+            // NVMe protocol Identify is required before erase support is granted.
             snapshot.solidStateConfirmed = snapshot.solidStateConfirmed && fullAccess;
         } else {
             snapshot.identity.interfaceType = InterfaceType::Unsupported;
-            snapshot.diagnostics.push_back(L"Storage bus is outside the SATA SSD / NVMe SSD scope.");
+            snapshot.diagnostics.push_back(L"Bus type (" + DescribeBusType(snapshot.busType) +
+                L") is outside the SATA/NVMe SSD erase scope; read-only access and Linear Read remain available.");
+        }
+
+        if (!snapshot.protocolIdentityConfirmed) {
+            if (descriptor.model.empty() && !descriptor.vendor.empty()) {
+                snapshot.identity.model = descriptor.vendor;
+            } else if (!descriptor.vendor.empty() && !descriptor.model.empty() &&
+                       _wcsnicmp(descriptor.model.c_str(), descriptor.vendor.c_str(), descriptor.vendor.size()) != 0) {
+                snapshot.identity.model = descriptor.vendor + L" " + descriptor.model;
+            }
         }
 
         snapshot.supported = !snapshot.removable && fullAccess && snapshot.solidStateConfirmed &&
                              snapshot.protocolIdentityConfirmed &&
                              snapshot.identity.interfaceType != InterfaceType::Unsupported &&
                              !snapshot.identity.model.empty();
+        snapshot.readable = readAccess && snapshot.descriptorValid && snapshot.identity.capacityBytes > 0;
+        if (!snapshot.supported) {
+            // Never expose or recommend hardware erase methods on unsupported/read-only disks.
+            snapshot.eraseCapabilities = {};
+        }
+        snapshot.descriptorIdentity.interfaceType = snapshot.identity.interfaceType;
         if (snapshot.supported) snapshot.endurance = MatchEndurance(snapshot.identity, database);
         logger.WriteSnapshot(snapshot);
         disks.push_back(std::move(snapshot));

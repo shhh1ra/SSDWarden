@@ -122,6 +122,7 @@ struct AtaSecurityState {
 
 struct NvmeFormatScope {
     bool reported = false;
+    bool sharedController = true;
     bool formatAppliesToAllNamespaces = false;
     bool secureEraseAppliesToAllNamespaces = false;
     bool cryptographicEraseSupported = false;
@@ -165,16 +166,22 @@ struct EnduranceInfo {
 struct DeviceSnapshot {
     unsigned int diskNumber = 0;
     std::wstring devicePath;
+    unsigned int busType = 0;
+    bool descriptorValid = false;
     bool removable = false;
     bool solidStateConfirmed = false;
     bool protocolIdentityConfirmed = false;
     bool supported = false;
+    bool readable = false;
     DeviceIdentity identity;
     DiskHealth health;
     EraseCapabilities eraseCapabilities;
     ControllerState controllerState;
     EnduranceInfo endurance;
     std::vector<std::wstring> diagnostics;
+    // Preserve the Windows descriptor before protocol Identify replaces identity.
+    // A read-only benchmark handle cannot issue ATA read/write pass-through.
+    DeviceIdentity descriptorIdentity;
 };
 
 std::wstring ToString(InterfaceType value);
@@ -183,7 +190,10 @@ std::wstring ToString(HealthState value);
 std::wstring ToString(EraseMethod value);
 std::wstring ToString(MatchConfidence value);
 std::wstring ToString(NvmeSanitizeState value);
+std::wstring DescribeBusType(unsigned int busType);
+std::wstring DescribeTransport(const DeviceSnapshot& disk);
 std::optional<EraseMethod> SelectRecommendedEraseMethod(const EraseCapabilities& capabilities,
                                                         InterfaceType interfaceType);
+bool HasSupportedEraseMethod(const EraseCapabilities& capabilities, InterfaceType interfaceType);
 
 }  // namespace ssdw

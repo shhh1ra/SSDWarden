@@ -89,6 +89,29 @@ bool QueryProtocolData(HANDLE handle,
 
 }  // namespace
 
+bool NvmeDevice::ReadSanitizeStatus(HANDLE handle, NvmeSanitizeStatus& status, std::wstring& error) {
+    std::vector<std::byte> bytes;
+    if (!QueryProtocolData(handle, StorageAdapterProtocolSpecificProperty, NVMeDataTypeLogPage,
+                           kNvmeSanitizeStatusLogPage, 0, kNvmeHealthSize, bytes, error)) return false;
+    const auto parsed = ParseNvmeSanitizeStatusLog(bytes);
+    if (!parsed.valid) { error = parsed.error; return false; }
+    status = parsed.status;
+    return true;
+}
+
+bool NvmeDevice::ReadNamespace(HANDLE handle, std::vector<std::byte>& data, std::wstring& error) {
+    // Used destructively only after NN=1 and NSID=1 active-list validation.
+    std::vector<std::byte> active;
+    if (!QueryProtocolData(handle, StorageAdapterProtocolSpecificProperty, NVMeDataTypeIdentify,
+                           2, 0, kNvmeIdentifySize, active, error)) return false;
+    if (ReadLe32(active.data()) != 1) { error = L"Active NVMe namespace is not NSID 1."; return false; }
+    for (std::size_t i = 4; i < active.size(); ++i) {
+        if (active[i] != std::byte{0}) { error = L"Multiple NVMe namespaces are active."; return false; }
+    }
+    return QueryProtocolData(handle, StorageDeviceProtocolSpecificProperty, NVMeDataTypeIdentify,
+                             kNvmeIdentifyNamespace, 1, kNvmeIdentifySize, data, error);
+}
+
 void NvmeDevice::Inspect(HANDLE handle, DeviceSnapshot& snapshot) {
     std::vector<std::byte> controller;
     std::wstring error;

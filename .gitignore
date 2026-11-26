@@ -1,7 +1,12 @@
 /build/
 /build-mingw/
+/build-erase/
+/build-portable/
+/dist/
+/build-safe-check/
 /out/
 /.vs/
+/.codex-remote-attachments/
 *.user
 *.suo
 *.VC.db

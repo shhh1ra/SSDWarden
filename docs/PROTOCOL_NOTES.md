@@ -36,7 +36,7 @@ ATA capability parsing uses named fields in Microsoft's public `IDENTIFY_DEVICE_
 - word 128 security/enhanced-security support;
 - word 217 nominal media rotation rate (`1` for non-rotating media).
 
-The same IDENTIFY response supplies the read-only ATA Security state from word 128. SSDWarden records whether the feature set is supported, enabled, locked, frozen, has exhausted its password-attempt counter, supports enhanced erase, and uses maximum security level. These fields are controller state only; no password or Security command is constructed.
+The same IDENTIFY response supplies ATA Security state from word 128: supported, enabled, locked, frozen, exhausted password attempts, enhanced erase and security level. Inventory reads do not change this state. The separately gated erase path uses these fields for preflight; see `HARDWARE_ERASE.md`.
 
 Reference: [Microsoft `IDENTIFY_DEVICE_DATA`](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ata/ns-ata-_identify_device_data) and [`IOCTL_ATA_PASS_THROUGH`](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/ntddscsi/ni-ntddscsi-ioctl_ata_pass_through).
 
@@ -78,9 +78,9 @@ Family-substring matching is deliberately disabled in this milestone. It cannot 
 
 ## Destructive boundary
 
-The source tree contains capability names and a recommendation function, but it contains none of the ATA/NVMe command construction needed to erase media. The GUI action is named `PLAN ERASE (TEST MODE)` and only writes “Would execute” metadata to the log.
+An explicit `SSDW_ENABLE_ERASE=OFF` Safe/Test build retains the plan-only action and cannot submit destructive commands. By user request on 2026-10-16, fresh configurations and the portable package default to `SSDW_ENABLE_ERASE=ON`. This working build has a separately confirmed hardware erase path, documented in `HARDWARE_ERASE.md` with protocol fields, Windows/WinPE limits, system protection and ATA-password recovery.
 
-Before any later destructive milestone, the following need a fresh review:
+The hardware erase source has policy and fake-device workflow coverage, but real hardware validation is still required for:
 
 - exact ATA ACS/NVMe revision and command fields;
 - Windows/WinPE command support and controller pass-through behavior;

@@ -83,7 +83,13 @@ AtaIdentifyResult ParseAtaIdentify(const std::array<std::uint16_t, 256>& words,
         sanitizeFeature ? (Bit(words[59], 15) ? SupportState::Supported : SupportState::Unsupported)
                         : SupportState::Unsupported;
 
-    if (commandSetValid) {
+    if (words[59] == 0xffffu) {
+        result.eraseCapabilities.ataSanitizeBlockErase = SupportState::Unknown;
+        result.eraseCapabilities.ataSanitizeCryptoScramble = SupportState::Unknown;
+        result.eraseCapabilities.ataSanitizeOverwrite = SupportState::Unknown;
+    }
+
+    if (commandSetValid && words[128] != 0xffffu) {
         const bool securitySupported = Bit(words[82], 1) && Bit(words[128], 0);
         result.securityState.reported = true;
         result.securityState.supported = securitySupported;

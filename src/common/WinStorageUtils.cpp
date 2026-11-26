@@ -2,34 +2,11 @@
 
 #include "common/Text.h"
 
-#include <algorithm>
 #include <cstddef>
+#include <span>
 #include <vector>
 
 namespace ssdw {
-namespace {
-
-std::wstring DescriptorString(const std::vector<std::byte>& buffer, const DWORD offset) {
-    if (offset == 0 || offset >= buffer.size()) return {};
-    const char* begin = reinterpret_cast<const char*>(buffer.data() + offset);
-    const char* end = reinterpret_cast<const char*>(buffer.data() + buffer.size());
-    const char* terminator = std::find(begin, end, '\0');
-    if (terminator == end) return {};
-    const std::string_view value(begin, static_cast<std::size_t>(terminator - begin));
-    // Windows storage descriptor strings are ANSI. Most device identifiers are ASCII;
-    // decode valid UTF-8 first and fall back to the active ANSI code page.
-    std::wstring wide = Utf8ToWide(value);
-    if (!wide.empty() || value.empty()) return Trim(wide);
-    const int required = MultiByteToWideChar(CP_ACP, 0, value.data(), static_cast<int>(value.size()),
-                                             nullptr, 0);
-    if (required <= 0) return {};
-    wide.resize(static_cast<std::size_t>(required));
-    MultiByteToWideChar(CP_ACP, 0, value.data(), static_cast<int>(value.size()), wide.data(), required);
-    return Trim(wide);
-}
-
-}  // namespace
-
 UniqueHandle::~UniqueHandle() {
     Reset();
 }
@@ -72,7 +49,7 @@ bool QueryStorageDescriptor(HANDLE handle, StorageDescriptorInfo& info, std::wst
         error = FormatWindowsError(GetLastError());
         return false;
     }
-    if (header.Size < sizeof(STORAGE_DEVICE_DESCRIPTOR) || header.Size > 1024u * 1024u) {
+    if (returned < sizeof(header) || header.Size < sizeof(STORAGE_DEVICE_DESCRIPTOR) || header.Size > 1024u * 1024u) {
         error = L"Storage descriptor reported an invalid size.";
         return false;
     }
@@ -83,18 +60,11 @@ bool QueryStorageDescriptor(HANDLE handle, StorageDescriptorInfo& info, std::wst
         error = FormatWindowsError(GetLastError());
         return false;
     }
-    if (returned < sizeof(STORAGE_DEVICE_DESCRIPTOR)) {
-        error = L"Storage descriptor response is truncated.";
+    if (returned > buffer.size()) {
+        error = L"Storage descriptor returned more bytes than its buffer.";
         return false;
     }
-    const auto* descriptor = reinterpret_cast<const STORAGE_DEVICE_DESCRIPTOR*>(buffer.data());
-    info.busType = descriptor->BusType;
-    info.removable = descriptor->RemovableMedia != FALSE;
-    info.vendor = DescriptorString(buffer, descriptor->VendorIdOffset);
-    info.model = DescriptorString(buffer, descriptor->ProductIdOffset);
-    info.firmware = DescriptorString(buffer, descriptor->ProductRevisionOffset);
-    info.serial = DescriptorString(buffer, descriptor->SerialNumberOffset);
-    return true;
+    return ParseStorageDescriptor(std::span<const std::byte>(buffer.data(), returned), info, error);
 }
 
 bool QueryDiskLength(HANDLE handle, std::uint64_t& bytes, std::wstring& error) {
@@ -105,8 +75,8 @@ bool QueryDiskLength(HANDLE handle, std::uint64_t& bytes, std::wstring& error) {
         error = FormatWindowsError(GetLastError());
         return false;
     }
-    if (length.Length.QuadPart <= 0) {
-        error = L"Disk reported a non-positive capacity.";
+    if (returned < sizeof(length) || length.Length.QuadPart <= 0) {
+        error = L"Disk returned a truncated length or non-positive capacity.";
         return false;
     }
     bytes = static_cast<std::uint64_t>(length.Length.QuadPart);
@@ -142,7 +112,7 @@ bool VerifyPhysicalDeviceNumber(HANDLE handle,
         error = FormatWindowsError(GetLastError());
         return false;
     }
-    if (number.DeviceType != FILE_DEVICE_DISK || number.DeviceNumber != expectedNumber) {
+    if (returned < sizeof(number) || number.DeviceType != FILE_DEVICE_DISK || number.DeviceNumber != expectedNumber) {
         error = L"Physical-drive identity changed while opening the device.";
         return false;
     }

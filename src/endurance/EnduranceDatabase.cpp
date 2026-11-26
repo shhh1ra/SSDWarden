@@ -3,6 +3,7 @@
 #include "common/Text.h"
 
 #include <charconv>
+#include <cmath>
 #include <fstream>
 #include <limits>
 #include <locale>
@@ -55,6 +56,8 @@ InterfaceType ParseInterface(const std::wstring& value) {
 
 bool EnduranceDatabase::Load(const std::filesystem::path& path, std::wstring& error) {
     entries_.clear();
+    error.clear();
+    std::vector<EnduranceEntry> parsedEntries;
     std::ifstream input(path, std::ios::binary);
     if (!input) {
         error = L"Cannot open endurance database: " + path.wstring();
@@ -80,7 +83,6 @@ bool EnduranceDatabase::Load(const std::filesystem::path& path, std::wstring& er
         const auto fields = Split(line, '\t');
         if (fields.size() != kFieldCount) {
             error = L"Malformed endurance database row at line " + std::to_wstring(lineNumber) + L".";
-            entries_.clear();
             return false;
         }
 
@@ -98,7 +100,6 @@ bool EnduranceDatabase::Load(const std::filesystem::path& path, std::wstring& er
             !ParseInteger(PercentDecode(fields[10]), entry.warrantyYears)) {
             error = L"Invalid numeric endurance database field at line " +
                     std::to_wstring(lineNumber) + L".";
-            entries_.clear();
             return false;
         }
         entry.source.type = DecodeWide(fields[11]);
@@ -107,17 +108,21 @@ bool EnduranceDatabase::Load(const std::filesystem::path& path, std::wstring& er
         entry.source.checkedDate = DecodeWide(fields[14]);
         entry.notes = DecodeWide(fields[15]);
 
-        if (entry.interfaceType == InterfaceType::Unsupported || entry.ratedTbw <= 0 ||
+        if (entry.interfaceType == InterfaceType::Unsupported || !std::isfinite(entry.ratedTbw) || entry.ratedTbw <= 0 ||
             entry.capacityMinBytes == 0 || entry.capacityMinBytes > entry.capacityMaxBytes ||
             entry.source.type.empty() || entry.source.title.empty() || entry.source.url.empty() ||
             entry.source.checkedDate.empty() ||
             (entry.exactModels.empty() && entry.skus.empty() && entry.aliases.empty())) {
             error = L"Incomplete endurance database record at line " + std::to_wstring(lineNumber) + L".";
-            entries_.clear();
             return false;
         }
-        entries_.push_back(std::move(entry));
+        parsedEntries.push_back(std::move(entry));
     }
+    if (input.bad()) {
+        error = L"Failed while reading the endurance database.";
+        return false;
+    }
+    entries_ = std::move(parsedEntries);
     return true;
 }
 

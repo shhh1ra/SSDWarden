@@ -66,11 +66,12 @@ int main() {
         Print(L"");
         Print(L"PhysicalDrive" + std::to_wstring(disk.diskNumber));
         Print(L"  Model: " + (disk.identity.model.empty() ? L"Unknown" : disk.identity.model));
-        Print(L"  Interface: " + ssdw::ToString(disk.identity.interfaceType));
+        Print(L"  Interface: " + ssdw::DescribeTransport(disk));
         Print(L"  Capacity: " + (disk.identity.capacityBytes == 0
                                       ? L"Unknown"
                                       : ssdw::FormatCapacity(disk.identity.capacityBytes)));
-        Print(L"  Supported scope: " + std::wstring(disk.supported ? L"Yes" : L"No"));
+        Print(L"  Supported erase scope: " + std::wstring(disk.supported ? L"Yes" : L"No"));
+        Print(L"  Readable (Linear Read): " + std::wstring(disk.readable ? L"Yes" : L"No"));
         Print(L"  Health: " + ssdw::ToString(disk.health.overall));
         Print(L"  Recommended method: " +
               (disk.eraseCapabilities.recommended.has_value()

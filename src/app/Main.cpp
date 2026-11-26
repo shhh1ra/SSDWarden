@@ -5,6 +5,7 @@
 #include "logging/Logger.h"
 
 #include <windows.h>
+#include <commctrl.h>
 
 #include <filesystem>
 #include <string>
@@ -35,6 +36,8 @@ std::filesystem::path ExecutableDirectory() {
 
 int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, wchar_t*, const int showCommand) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    INITCOMMONCONTROLSEX controls{sizeof(controls), ICC_PROGRESS_CLASS | ICC_STANDARD_CLASSES};
+    InitCommonControlsEx(&controls);
     if (!IsAdministrator()) {
         MessageBoxW(nullptr, L"SSDWarden requires administrator rights to inspect physical drives.",
                     L"SSDWarden", MB_OK | MB_ICONERROR);
@@ -68,8 +71,10 @@ int APIENTRY wWinMain(HINSTANCE instance, HINSTANCE, wchar_t*, const int showCom
 
     MSG message{};
     while (GetMessageW(&message, nullptr, 0, 0) > 0) {
-        TranslateMessage(&message);
-        DispatchMessageW(&message);
+        if (!IsDialogMessageW(mainWindow.Handle(), &message)) {
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
+        }
     }
     return static_cast<int>(message.wParam);
 }

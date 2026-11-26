@@ -40,7 +40,8 @@ NvmeIdentifyResult ParseNvmeIdentifyController(const std::span<const std::byte> 
     result.identity.firmware = FixedAscii(data.subspan(64, 8));
     result.identity.capacityBytes = fallbackCapacityBytes;
     result.namespaceCount = ReadLe32(data.data() + 516);
-    if (vendorId == 0 || result.identity.model.empty() || result.namespaceCount == 0) {
+    if (vendorId == 0 || vendorId == 0xffffu || result.identity.model.empty() || result.namespaceCount == 0 ||
+        result.namespaceCount == 0xffffffffu) {
         result.error = L"Malformed NVMe Identify Controller response.";
         return result;
     }
@@ -52,6 +53,7 @@ NvmeIdentifyResult ParseNvmeIdentifyController(const std::span<const std::byte> 
     const std::uint8_t formatAttributes = std::to_integer<std::uint8_t>(data[524]);
 
     result.formatScope.reported = true;
+    result.formatScope.sharedController = data[76] != std::byte{0};
     result.formatScope.formatAppliesToAllNamespaces = Bit(formatAttributes, 0);
     result.formatScope.secureEraseAppliesToAllNamespaces = Bit(formatAttributes, 1);
     result.formatScope.cryptographicEraseSupported = Bit(formatAttributes, 2);

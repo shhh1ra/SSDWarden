@@ -4,196 +4,34 @@
 #include "common/Text.h"
 #include "endurance/EnduranceDatabase.h"
 #include "logging/Logger.h"
+#include "app/EraseDialog.h"
+#include "app/DiskDetails.h"
+#include "app/ReadBenchmarkDialog.h"
+#include "benchmark/LinearRead.h"
 
 #include <algorithm>
-#include <iomanip>
-#include <sstream>
 
 namespace ssdw {
 namespace {
 
 constexpr wchar_t kWindowClassName[] = L"SSDWarden.MainWindow";
 constexpr UINT kRefreshMessage = WM_APP + 1;
+constexpr UINT kEraseProgressMessage = WM_APP + 2;
+constexpr UINT kEraseFinishedMessage = WM_APP + 3;
 constexpr int kDiskListId = 1001;
 constexpr int kRefreshButtonId = 1002;
 constexpr int kPlanButtonId = 1003;
+constexpr int kReadTestButtonId = 1004;
 
-std::wstring OptionalUnsigned(const std::optional<std::uint64_t>& value) {
-    return value.has_value() ? std::to_wstring(*value) : L"Unknown";
-}
-
-std::wstring OptionalPercent(const std::optional<unsigned int>& value) {
-    return value.has_value() ? std::to_wstring(*value) + L"%" : L"Unknown";
-}
-
-std::wstring YesNo(const bool value) {
-    return value ? L"Yes" : L"No";
-}
-
-std::wstring EstimatedSeconds(const std::optional<std::uint32_t>& value) {
-    return value.has_value() ? std::to_wstring(*value) + L" s" : L"Not reported";
-}
-
-void AddLine(std::wostringstream& output, const std::wstring_view label, const std::wstring& value) {
-    output << std::left << std::setw(27) << label << value << L"\r\n";
-}
-
-std::wstring BuildDetails(const DeviceSnapshot& disk) {
-    std::wostringstream output;
-    output << (disk.identity.model.empty() ? L"Unknown model" : disk.identity.model) << L"\r\n";
-    output << L"PhysicalDrive" << disk.diskNumber << L"\r\n\r\n";
-    AddLine(output, L"Interface:", ToString(disk.identity.interfaceType));
-    AddLine(output, L"Capacity:", disk.identity.capacityBytes == 0
-                                      ? L"Unknown"
-                                      : FormatCapacity(disk.identity.capacityBytes));
-    AddLine(output, L"Firmware:", disk.identity.firmware.empty() ? L"Unknown" : disk.identity.firmware);
-    AddLine(output, L"Serial:", disk.identity.serial.empty() ? L"Unknown" : disk.identity.serial);
-    AddLine(output, L"Scope:", disk.supported ? L"Supported SSD" : L"Unsupported device");
-
-    if (disk.supported) {
-        AddLine(output, L"Temperature:", disk.health.temperatureCelsius.has_value()
-                                               ? std::to_wstring(*disk.health.temperatureCelsius) + L" C"
-                                               : L"Unknown");
-        AddLine(output, L"Power-on hours:", OptionalUnsigned(disk.health.powerOnHours));
-        AddLine(output, L"Power cycles:", OptionalUnsigned(disk.health.powerCycles));
-        AddLine(output, L"Health:", ToString(disk.health.overall));
-        if (disk.identity.interfaceType == InterfaceType::Ata) {
-            AddLine(output, L"Reallocated:", OptionalUnsigned(disk.health.reallocated));
-            AddLine(output, L"Uncorrectable errors:", OptionalUnsigned(disk.health.uncorrectableErrors));
-        } else {
-            AddLine(output, L"Critical warning:", disk.health.criticalWarning.has_value()
-                                                     ? L"0x" + [&] {
-                                                           wchar_t value[16]{};
-                                                           swprintf_s(value, L"%02X", *disk.health.criticalWarning);
-                                                           return std::wstring(value);
-                                                       }()
-                                                     : L"Unknown");
-            AddLine(output, L"Available spare:", OptionalPercent(disk.health.availableSpare));
-            AddLine(output, L"Spare threshold:", OptionalPercent(disk.health.availableSpareThreshold));
-            AddLine(output, L"Percentage used:", OptionalPercent(disk.health.percentageUsed));
-            AddLine(output, L"Data units read:", disk.health.dataUnitsRead.empty()
-                                                 ? L"Unknown" : disk.health.dataUnitsRead);
-            AddLine(output, L"Data units written:", disk.health.dataUnitsWritten.empty()
-                                                    ? L"Unknown" : disk.health.dataUnitsWritten);
-            AddLine(output, L"Host read commands:", disk.health.hostReadCommands.empty()
-                                                    ? L"Unknown" : disk.health.hostReadCommands);
-            AddLine(output, L"Host write commands:", disk.health.hostWriteCommands.empty()
-                                                     ? L"Unknown" : disk.health.hostWriteCommands);
-            AddLine(output, L"Controller busy (min):", disk.health.controllerBusyMinutes.empty()
-                                                        ? L"Unknown" : disk.health.controllerBusyMinutes);
-            AddLine(output, L"Unsafe shutdowns:", disk.health.unsafeShutdowns.empty()
-                                                  ? L"Unknown" : disk.health.unsafeShutdowns);
-            AddLine(output, L"Media errors:", OptionalUnsigned(disk.health.mediaErrors));
-            AddLine(output, L"Error log entries:", disk.health.errorLogEntries.empty()
-                                                   ? L"Unknown" : disk.health.errorLogEntries);
-        }
-        AddLine(output, L"Host writes:", disk.health.hostWritesTb.has_value()
-                                           ? FormatDecimal(*disk.health.hostWritesTb, 2) + L" TB"
-                                           : L"Unknown");
-        output << L"\r\nEndurance database\r\n";
-        AddLine(output, L"Manufacturer rated TBW:", disk.endurance.ratedTbw.has_value()
-                                                        ? FormatDecimal(*disk.endurance.ratedTbw, 1) + L" TBW"
-                                                        : L"Unknown");
-        AddLine(output, L"Database match:", ToString(disk.endurance.confidence));
-        if (disk.endurance.ratedTbw.has_value() && disk.health.hostWritesTb.has_value() &&
-            *disk.endurance.ratedTbw > 0) {
-            AddLine(output, L"Rated endurance used:",
-                    FormatDecimal(*disk.health.hostWritesTb / *disk.endurance.ratedTbw * 100.0L, 1) + L"%");
-        } else {
-            AddLine(output, L"Rated endurance used:", L"Unknown");
-        }
-
-        output << L"\r\nHardware erase capabilities (read-only)\r\n";
-        if (disk.identity.interfaceType == InterfaceType::Ata) {
-            AddLine(output, L"ATA Sanitize Block Erase:", ToString(disk.eraseCapabilities.ataSanitizeBlockErase));
-            AddLine(output, L"ATA Crypto Scramble:", ToString(disk.eraseCapabilities.ataSanitizeCryptoScramble));
-            AddLine(output, L"ATA Sanitize Overwrite:", ToString(disk.eraseCapabilities.ataSanitizeOverwrite));
-            AddLine(output, L"ATA Secure Erase:", ToString(disk.eraseCapabilities.ataSecurityErase));
-            AddLine(output, L"Enhanced Secure Erase:", ToString(disk.eraseCapabilities.ataEnhancedSecurityErase));
-
-            output << L"\r\nATA Security controller state\r\n";
-            const auto& security = disk.controllerState.ataSecurity;
-            if (security.reported) {
-                AddLine(output, L"Security feature supported:", YesNo(security.supported));
-                AddLine(output, L"Security enabled:", YesNo(security.enabled));
-                AddLine(output, L"Security locked:", YesNo(security.locked));
-                AddLine(output, L"Security frozen:", YesNo(security.frozen));
-                AddLine(output, L"Password attempts expired:", YesNo(security.countExpired));
-                AddLine(output, L"Security level:",
-                        security.maximumSecurityLevel ? L"Maximum" : L"High");
-            } else {
-                AddLine(output, L"Security state:", L"Unknown");
-            }
-        } else {
-            AddLine(output, L"NVMe Sanitize Block Erase:", ToString(disk.eraseCapabilities.nvmeSanitizeBlockErase));
-            AddLine(output, L"NVMe Sanitize Crypto Erase:", ToString(disk.eraseCapabilities.nvmeSanitizeCryptoErase));
-            AddLine(output, L"NVMe Sanitize Overwrite:", ToString(disk.eraseCapabilities.nvmeSanitizeOverwrite));
-            AddLine(output, L"NVMe Format Secure Erase:", ToString(disk.eraseCapabilities.nvmeFormatSecureErase));
-
-            output << L"\r\nNVMe controller scope\r\n";
-            const auto& formatScope = disk.controllerState.nvmeFormatScope;
-            if (formatScope.reported) {
-                AddLine(output, L"Namespaces:", std::to_wstring(formatScope.namespaceCount));
-                AddLine(output, L"Format affects all namespaces:",
-                        YesNo(formatScope.formatAppliesToAllNamespaces));
-                AddLine(output, L"Secure erase affects all NS:",
-                        YesNo(formatScope.secureEraseAppliesToAllNamespaces));
-                AddLine(output, L"Format crypto erase:",
-                        YesNo(formatScope.cryptographicEraseSupported));
-                AddLine(output, L"Format NSID FFFFFFFFh:",
-                        YesNo(formatScope.formatAllNamespacesIdentifierSupported));
-            }
-
-            output << L"\r\nNVMe Sanitize Status Log\r\n";
-            const auto& sanitize = disk.controllerState.nvmeSanitize;
-            if (sanitize.available) {
-                AddLine(output, L"Last/current state:", ToString(sanitize.state));
-                AddLine(output, L"Real device progress:", sanitize.progressPercent.has_value()
-                                                               ? FormatDecimal(*sanitize.progressPercent, 2) + L"%"
-                                                               : L"Not applicable / unavailable");
-                AddLine(output, L"Global data erased flag:", YesNo(sanitize.globalDataErased));
-                AddLine(output, L"Completed overwrite passes:",
-                        std::to_wstring(sanitize.overwritePassesCompleted));
-                AddLine(output, L"Estimated overwrite time:",
-                        EstimatedSeconds(sanitize.estimatedOverwriteSeconds));
-                AddLine(output, L"Estimated block erase time:",
-                        EstimatedSeconds(sanitize.estimatedBlockEraseSeconds));
-                AddLine(output, L"Estimated crypto erase time:",
-                        EstimatedSeconds(sanitize.estimatedCryptoEraseSeconds));
-            } else {
-                AddLine(output, L"Sanitize status:", L"Unavailable / not supported");
-            }
-        }
-        AddLine(output, L"Recommended:", disk.eraseCapabilities.recommended.has_value()
-                                              ? ToString(*disk.eraseCapabilities.recommended)
-                                              : L"No supported hardware erase method found");
-    }
-
-    if (!disk.health.smartAttributes.empty()) {
-        output << L"\r\nRaw ATA SMART attributes\r\n";
-        output << L"ID   Current   Worst   Threshold   Raw\r\n";
-        for (const auto& attribute : disk.health.smartAttributes) {
-            output << std::right << std::setw(3) << static_cast<unsigned int>(attribute.id) << L"  "
-                   << std::setw(7) << static_cast<unsigned int>(attribute.current) << L"  "
-                   << std::setw(6) << static_cast<unsigned int>(attribute.worst) << L"  ";
-            if (attribute.threshold.has_value()) output << std::setw(9) << static_cast<unsigned int>(*attribute.threshold);
-            else output << std::setw(9) << L"-";
-            output << L"   " << attribute.raw << L"\r\n";
-        }
-    }
-
-    if (!disk.diagnostics.empty()) {
-        output << L"\r\nDiagnostics\r\n";
-        for (const auto& diagnostic : disk.diagnostics) output << L"- " << diagnostic << L"\r\n";
-    }
-    output << L"\r\nSAFE/TEST MODE: this build cannot submit an erase command.\r\n";
-    return output.str();
-}
 
 }  // namespace
 
 MainWindow::MainWindow(HINSTANCE instance, EnduranceDatabase& database, Logger& logger)
     : instance_(instance), database_(database), logger_(logger) {}
+
+MainWindow::~MainWindow() {
+    if (eraseWorker_.joinable()) eraseWorker_.join();
+}
 
 bool MainWindow::RegisterWindowClass() {
     WNDCLASSEXW windowClass{};
@@ -203,16 +41,19 @@ bool MainWindow::RegisterWindowClass() {
     windowClass.hInstance = instance_;
     windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
     windowClass.hIcon = LoadIconW(nullptr, IDI_APPLICATION);
-    windowClass.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
+    windowClass.hbrBackground = theme_.backgroundBrush;
     windowClass.lpszClassName = kWindowClassName;
     return RegisterClassExW(&windowClass) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
 }
 
 bool MainWindow::Create(const int showCommand) {
     if (!RegisterWindowClass()) return false;
-    window_ = CreateWindowExW(0, kWindowClassName, L"SSDWarden — Read-only MVP",
+    const auto title = L"SSDWarden " + Utf8ToWide(SSDW_VERSION) +
+        (EraseEngine::Enabled() ? L" — Hardware Erase" : L" — Safe/Test Mode");
+    logger_.Write(L"UI build: " + title);
+    window_ = CreateWindowExW(0, kWindowClassName, title.c_str(),
                               WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT, CW_USEDEFAULT,
-                              1040, 720, nullptr, nullptr, instance_, this);
+                              1140, 820, nullptr, nullptr, instance_, this);
     if (window_ == nullptr) return false;
     ShowWindow(window_, showCommand);
     UpdateWindow(window_);
@@ -236,23 +77,98 @@ LRESULT MainWindow::HandleMessage(const UINT message, const WPARAM wParam, const
     switch (message) {
         case WM_CREATE:
             CreateControls();
+            theme_.ClientSize(window_, 1120, 760);
             PostMessageW(window_, kRefreshMessage, 0, 0);
             return 0;
+        case WM_GETMINMAXINFO: {
+            auto* size = reinterpret_cast<MINMAXINFO*>(lParam);
+            theme_.MinimumSize(window_, *size, 1000, 720);
+            return 0;
+        }
+        case WM_DPICHANGED: {
+            theme_.Initialize(window_);
+            theme_.ApplyChildren(window_);
+            theme_.Apply(details_, theme_.mono);
+            theme_.Apply(status_, theme_.small);
+            SendMessageW(diskList_, LB_SETITEMHEIGHT, 0, theme_.S(104));
+            SendMessageW(details_, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN,
+                         MAKELPARAM(theme_.S(16), theme_.S(12)));
+            const auto* bounds = reinterpret_cast<const RECT*>(lParam);
+            SetWindowPos(window_, nullptr, bounds->left, bounds->top, bounds->right - bounds->left,
+                         bounds->bottom - bounds->top, SWP_NOZORDER | SWP_NOACTIVATE);
+            InvalidateRect(window_, nullptr, TRUE);
+            return 0;
+        }
+        case WM_CTLCOLORSTATIC:
+            return reinterpret_cast<LRESULT>(theme_.ControlColor(reinterpret_cast<HDC>(wParam),
+                reinterpret_cast<HWND>(lParam) == details_));
+        case WM_CTLCOLOREDIT:
+        case WM_CTLCOLORLISTBOX:
+            return reinterpret_cast<LRESULT>(theme_.ControlColor(reinterpret_cast<HDC>(wParam), true));
+        case WM_MEASUREITEM:
+            if (wParam == kDiskListId) {
+                reinterpret_cast<MEASUREITEMSTRUCT*>(lParam)->itemHeight = theme_.S(104);
+                return TRUE;
+            }
+            break;
+        case WM_DRAWITEM: {
+            const auto& item = *reinterpret_cast<DRAWITEMSTRUCT*>(lParam);
+            if (item.CtlID == kDiskListId) DrawDisk(item);
+            else theme_.Button(item, item.CtlID == kPlanButtonId ? ui::red : ui::blue,
+                               item.CtlID == kReadTestButtonId);
+            return TRUE;
+        }
+        case WM_PAINT: {
+            PAINTSTRUCT paint{}; const auto dc = BeginPaint(window_, &paint);
+            Paint(dc); EndPaint(window_, &paint); return 0;
+        }
         case WM_SIZE:
             LayoutControls(LOWORD(lParam), HIWORD(lParam));
             return 0;
         case WM_COMMAND:
+            if (eraseRunning_ || benchmarkOpen_) return 0;
             if (LOWORD(wParam) == kDiskListId && HIWORD(wParam) == LBN_SELCHANGE) {
                 const LRESULT selection = SendMessageW(diskList_, LB_GETCURSEL, 0, 0);
                 if (selection != LB_ERR) SelectDisk(static_cast<std::size_t>(selection));
             } else if (LOWORD(wParam) == kRefreshButtonId) {
                 Refresh();
             } else if (LOWORD(wParam) == kPlanButtonId) {
-                PlanEraseInTestMode();
+                logger_.Write(L"================================================================");
+                logger_.Write(L"[UI] Erase button clicked: buildMode=" +
+                              std::wstring(EraseEngine::Enabled() ? L"HardwareErase" : L"SafeTest") +
+                              L", eraseRunning=" + std::to_wstring(eraseRunning_ ? 1 : 0) +
+                              L", benchmarkOpen=" + std::to_wstring(benchmarkOpen_ ? 1 : 0) +
+                              L", outcomeUncertain=" + std::to_wstring(outcomeUncertain_ ? 1 : 0) +
+                              L", selectedIndex=" + (selectedIndex_ < disks_.size() ? std::to_wstring(selectedIndex_) : L"none") +
+                              L", totalDisks=" + std::to_wstring(disks_.size()) +
+                              L", logFile=\"" + logger_.Path().wstring() + L"\"");
+                if (EraseEngine::Enabled()) StartErase();
+                else PlanEraseInTestMode();
+            } else if (LOWORD(wParam) == kReadTestButtonId) {
+                StartReadBenchmark();
             }
             return 0;
         case kRefreshMessage:
-            Refresh();
+            if (!eraseRunning_ && !benchmarkOpen_) Refresh();
+            return 0;
+        case kEraseProgressMessage: {
+            std::lock_guard lock(operationMutex_);
+            SetWindowTextW(status_, operationStatus_.c_str());
+            return 0;
+        }
+        case kEraseFinishedMessage:
+            FinishErase();
+            return 0;
+        case WM_QUERYENDSESSION:
+            return (eraseRunning_ || benchmarkOpen_) ? FALSE : TRUE;
+        case WM_CLOSE:
+            if (benchmarkOpen_) return 0;
+            if (eraseRunning_) {
+                MessageBoxW(window_, L"A hardware erase is active. Keep power on and wait for its result.",
+                            L"SSDWarden", MB_OK | MB_ICONWARNING);
+                return 0;
+            }
+            DestroyWindow(window_);
             return 0;
         case WM_DESTROY:
             PostQuitMessage(0);
@@ -260,58 +176,152 @@ LRESULT MainWindow::HandleMessage(const UINT message, const WPARAM wParam, const
         default:
             return DefWindowProcW(window_, message, wParam, lParam);
     }
+    return DefWindowProcW(window_, message, wParam, lParam);
 }
 
 void MainWindow::CreateControls() {
-    font_ = static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
-    diskList_ = CreateWindowExW(WS_EX_CLIENTEDGE, L"LISTBOX", nullptr,
-                                WS_CHILD | WS_VISIBLE | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
+    theme_.Initialize(window_);
+    diskList_ = CreateWindowExW(0, L"LISTBOX", nullptr,
+                                WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_TABSTOP | LBS_NOTIFY |
+                                    LBS_NOINTEGRALHEIGHT | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS,
                                 0, 0, 0, 0, window_, reinterpret_cast<HMENU>(kDiskListId), instance_, nullptr);
-    details_ = CreateWindowExW(WS_EX_CLIENTEDGE, L"EDIT", nullptr,
-                               WS_CHILD | WS_VISIBLE | WS_VSCROLL | ES_LEFT | ES_MULTILINE |
-                                   ES_AUTOVSCROLL | ES_READONLY,
+    details_ = CreateWindowExW(0, L"EDIT", nullptr,
+                               WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_HSCROLL | WS_TABSTOP | ES_LEFT | ES_MULTILINE |
+                                   ES_AUTOVSCROLL | ES_AUTOHSCROLL | ES_READONLY,
                                0, 0, 0, 0, window_, nullptr, instance_, nullptr);
     status_ = CreateWindowExW(0, L"STATIC", L"Starting...", WS_CHILD | WS_VISIBLE | SS_LEFT,
                               0, 0, 0, 0, window_, nullptr, instance_, nullptr);
-    refreshButton_ = CreateWindowExW(0, L"BUTTON", L"Refresh", WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON,
+    refreshButton_ = CreateWindowExW(0, L"BUTTON", L"Refresh", WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW,
                                      0, 0, 0, 0, window_, reinterpret_cast<HMENU>(kRefreshButtonId), instance_, nullptr);
-    planButton_ = CreateWindowExW(0, L"BUTTON", L"PLAN ERASE (TEST MODE)",
-                                  WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON, 0, 0, 0, 0,
+    planButton_ = CreateWindowExW(0, L"BUTTON", EraseEngine::Enabled() ? L"Erase SSD..." : L"Plan erase (test mode)",
+                                  WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0, 0, 0, 0,
                                   window_, reinterpret_cast<HMENU>(kPlanButtonId), instance_, nullptr);
-    for (const HWND control : {diskList_, details_, status_, refreshButton_, planButton_}) {
-        SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(font_), TRUE);
+    readTestButton_ = CreateWindowExW(0, L"BUTTON", L"Disk test / Linear Read",
+        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_OWNERDRAW, 0, 0, 0, 0,
+        window_, reinterpret_cast<HMENU>(kReadTestButtonId), instance_, nullptr);
+    for (const HWND control : {diskList_, details_, status_, refreshButton_, planButton_, readTestButton_}) {
+        theme_.Apply(control);
     }
+    theme_.Apply(details_, theme_.mono);
+    theme_.Apply(status_, theme_.small);
+    SendMessageW(details_, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(theme_.S(16), theme_.S(12)));
+    EnableWindow(planButton_, FALSE);
+    EnableWindow(readTestButton_, FALSE);
 }
 
 void MainWindow::LayoutControls(const int width, const int height) {
-    constexpr int margin = 12;
-    constexpr int gap = 10;
-    constexpr int leftWidth = 310;
-    constexpr int buttonHeight = 32;
-    constexpr int statusHeight = 22;
-    const int contentBottom = std::max(margin, height - margin - buttonHeight - gap - statusHeight);
-    MoveWindow(diskList_, margin, margin, leftWidth, contentBottom - margin, TRUE);
-    MoveWindow(details_, margin + leftWidth + gap, margin,
-               std::max(0, width - (margin * 2 + leftWidth + gap)), contentBottom - margin, TRUE);
-    MoveWindow(status_, margin, contentBottom + gap,
-               std::max(0, width - margin * 2 - 390), statusHeight, TRUE);
-    MoveWindow(refreshButton_, std::max(margin, width - margin - 370), contentBottom + gap,
-               100, buttonHeight, TRUE);
-    MoveWindow(planButton_, std::max(margin, width - margin - 260), contentBottom + gap,
-               260, buttonHeight, TRUE);
+    const auto s = [this](int v) { return theme_.S(v); };
+    const int right = s(332), bottom = height - s(110);
+    MoveWindow(diskList_, s(16), s(122), s(288), std::max(s(60), height - s(182)), TRUE);
+    MoveWindow(details_, right + s(1), s(326), std::max(s(100), width - right - s(25)),
+               std::max(s(40), bottom - s(326)), TRUE);
+    MoveWindow(status_, s(24), height - s(30), std::max(s(100), width - s(48)), s(22), TRUE);
+    MoveWindow(refreshButton_, width - s(520), height - s(86), s(100), s(38), TRUE);
+    MoveWindow(readTestButton_, width - s(408), height - s(86), s(196), s(38), TRUE);
+    MoveWindow(planButton_, width - s(200), height - s(86), s(176), s(38), TRUE);
+    InvalidateRect(window_, nullptr, TRUE);
+}
+
+void MainWindow::Paint(HDC dc) {
+    RECT bounds{}; GetClientRect(window_, &bounds);
+    const auto s = [this](int v) { return theme_.S(v); };
+    ui::Fill(dc, bounds, ui::background);
+    ui::Fill(dc, {0, 0, bounds.right, s(76)}, ui::navy);
+    theme_.Text(dc, theme_.Rect(24, 12, 300, 30), L"SSDWarden", theme_.heading, ui::surface);
+    theme_.Text(dc, theme_.Rect(24, 43, 480, 20), L"SSD diagnostics  /  disk benchmark  /  hardware erase", theme_.small, RGB(166, 185, 211));
+    RECT badge{bounds.right - s(216), s(23), bounds.right - s(24), s(53)};
+    ui::Panel(dc, badge, RGB(35, 54, 77), RGB(65, 85, 109), s(8));
+    theme_.Text(dc, badge, EraseEngine::Enabled() ? L"HARDWARE ERASE BUILD" : L"SAFE / TEST MODE", theme_.small,
+                RGB(187, 211, 245), DT_CENTER | DT_SINGLELINE | DT_VCENTER);
+    ui::Fill(dc, {0, s(76), s(320), bounds.bottom - s(38)}, ui::surface);
+    theme_.Text(dc, theme_.Rect(24, 91, 270, 22), L"PHYSICAL DISKS", theme_.small, ui::muted);
+    const bool selected = selectedIndex_ < disks_.size();
+    const auto* disk = selected ? &disks_[selectedIndex_] : nullptr;
+    theme_.Text(dc, {s(332), s(96), bounds.right - s(24), s(129)},
+        disk ? (disk->identity.model.empty() ? L"Unknown model" : disk->identity.model) : L"Select a physical disk", theme_.heading);
+    const auto subtitle = disk ? L"PhysicalDrive" + std::to_wstring(disk->diskNumber) + L"   /   " +
+        DescribeTransport(*disk) + L"   /   " + FormatCapacity(disk->identity.capacityBytes) +
+        (disk->supported ? L"" : (disk->readable ? L"   /   Read-only (no erase)" : L"   /   Unsupported")) :
+        L"Choose a drive on the left to inspect its health and available tools.";
+    theme_.Text(dc, {s(332), s(132), bounds.right - s(24), s(156)}, subtitle, theme_.body, ui::muted);
+    const int cardWidth = (bounds.right - s(332 + 24 + 36)) / 4;
+    const bool healthAvailable = disk && (disk->supported || disk->health.overall != HealthState::Unknown ||
+        disk->health.powerOnHours.has_value() || disk->health.hostWritesTb.has_value());
+    const auto healthColor = healthAvailable && disk->health.overall == HealthState::Good ? ui::green :
+        (healthAvailable && disk->health.overall == HealthState::Critical ? ui::red :
+        (healthAvailable && disk->health.overall == HealthState::Warning ? ui::amber : ui::muted));
+    const std::wstring health = healthAvailable ? ToString(disk->health.overall) : L"Unknown";
+    const std::wstring writes = healthAvailable && disk->health.hostWritesTb ?
+        FormatDecimal(*disk->health.hostWritesTb, 1) + L" TB" : L"—";
+    const std::wstring days = healthAvailable && disk->health.powerOnHours ?
+        FormatDecimal(static_cast<long double>(*disk->health.powerOnHours) / 24.0L, 1) + L" d" : L"—";
+    std::optional<std::uint64_t> errors;
+    std::wstring errorSource = L"Not reported";
+    if (healthAvailable) {
+        if (disk->identity.interfaceType == InterfaceType::Nvme) {
+            errors = disk->health.mediaErrors;
+            errorSource = L"NVMe media/data integrity";
+        } else if (disk->identity.interfaceType == InterfaceType::Ata) {
+            errors = disk->health.uncorrectableErrors;
+            errorSource = L"SMART 198 · uncorrectable";
+        }
+    }
+    const std::wstring labels[]{L"HEALTH", L"HOST WRITES", L"POWER-ON DAYS", L"MEDIA / DATA ERRORS"};
+    const std::wstring values[]{health, writes, days, errors ? std::to_wstring(*errors) : L"—"};
+    const std::wstring notes[]{L"Device reported", L"Lifetime total", L"Power-on hours / 24", errorSource};
+    const COLORREF errorColor = !errors ? ui::muted : (*errors == 0 ? ui::green : ui::red);
+    for (int i = 0; i < 4; ++i) {
+        const int x = s(332) + i * (cardWidth + s(12));
+        theme_.Card(dc, {x, s(176), x + cardWidth, s(270)}, labels[i], values[i], notes[i],
+                    i == 0 ? healthColor : (i == 3 ? errorColor : ui::ink));
+    }
+    RECT report{s(332), s(290), bounds.right - s(24), bounds.bottom - s(109)};
+    ui::Panel(dc, report, ui::surface, ui::border, s(8));
+    theme_.Text(dc, {s(348), s(296), bounds.right - s(40), s(320)}, L"DEVICE REPORT  /  SMART, endurance & erase capabilities", theme_.small, ui::muted);
+    theme_.Text(dc, {s(332), bounds.bottom - s(86), bounds.right - s(544), bounds.bottom - s(48)},
+        L"Physical disk access · no drive letter required", theme_.small, ui::muted);
+}
+
+void MainWindow::DrawDisk(const DRAWITEMSTRUCT& item) {
+    if (item.itemID == static_cast<UINT>(-1) || item.itemID >= disks_.size()) return;
+    const auto& disk = disks_[item.itemID];
+    const auto s = [this](int v) { return theme_.S(v); };
+    ui::Fill(item.hDC, item.rcItem, ui::surface);
+    RECT card = item.rcItem; InflateRect(&card, -s(2), -s(5));
+    const bool selected = (item.itemState & ODS_SELECTED) != 0;
+    ui::Panel(item.hDC, card, selected ? RGB(235, 242, 255) : ui::surface,
+              selected ? RGB(151, 182, 233) : ui::border, s(8));
+    const int x = card.left + s(14), right = card.right - s(12), y = card.top;
+    theme_.Text(item.hDC, {x, y + s(8), right, y + s(27)},
+        L"DISK " + std::to_wstring(disk.diskNumber) + L"   /   " + DescribeTransport(disk), theme_.small,
+        selected ? ui::blue : ui::muted);
+    theme_.Text(item.hDC, {x, y + s(30), right, y + s(53)},
+        disk.identity.model.empty() ? L"Unknown model" : disk.identity.model, theme_.body);
+    const std::wstring scopeBadge = disk.supported ? ToString(disk.health.overall)
+        : (disk.readable ? L"Read-only (no erase)" : L"Unsupported");
+    theme_.Text(item.hDC, {x, y + s(59), right, y + s(81)},
+        FormatCapacity(disk.identity.capacityBytes) + L"   ·   " + scopeBadge,
+        theme_.small, disk.supported && disk.health.overall == HealthState::Good ? ui::green
+            : (disk.readable && !disk.supported ? ui::blue : ui::muted));
+    if ((item.itemState & ODS_FOCUS) && !(item.itemState & ODS_NOFOCUSRECT)) {
+        InflateRect(&card, -s(4), -s(4)); DrawFocusRect(item.hDC, &card);
+    }
 }
 
 void MainWindow::Refresh() {
     EnableWindow(refreshButton_, FALSE);
     EnableWindow(planButton_, FALSE);
+    EnableWindow(readTestButton_, FALSE);
     SetWindowTextW(status_, L"Reading physical-drive metadata...");
     SetCursor(LoadCursorW(nullptr, IDC_WAIT));
     disks_ = DeviceEnumerator::Enumerate(database_, logger_);
-    selectedIndex_ = 0;
+    selectedIndex_ = std::numeric_limits<std::size_t>::max();
     PopulateDiskList();
+    InvalidateRect(window_, nullptr, TRUE);
     SetCursor(LoadCursorW(nullptr, IDC_ARROW));
     EnableWindow(refreshButton_, TRUE);
-    SetWindowTextW(status_, (std::to_wstring(disks_.size()) + L" physical disk(s); SAFE/TEST MODE").c_str());
+    SetWindowTextW(status_, (std::to_wstring(disks_.size()) + L" physical disk(s); " +
+        (EraseEngine::Enabled() ? L"select a drive explicitly" : L"SAFE/TEST MODE")).c_str());
 }
 
 void MainWindow::PopulateDiskList() {
@@ -319,16 +329,19 @@ void MainWindow::PopulateDiskList() {
     for (const auto& disk : disks_) {
         std::wstring label = L"Disk " + std::to_wstring(disk.diskNumber) + L"  |  " +
                              (disk.identity.model.empty() ? L"Unknown" : disk.identity.model) + L"  |  " +
-                             ToString(disk.identity.interfaceType);
+                             DescribeTransport(disk);
         if (disk.identity.capacityBytes != 0) label += L"  |  " + FormatCapacity(disk.identity.capacityBytes);
         if (disk.supported) label += L"  |  " + ToString(disk.health.overall);
+        else if (disk.readable) label += L"  |  Read-only";
         SendMessageW(diskList_, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(label.c_str()));
     }
-    if (!disks_.empty()) {
-        SendMessageW(diskList_, LB_SETCURSEL, 0, 0);
-        SelectDisk(0);
-    } else {
+    if (disks_.empty()) {
         SetWindowTextW(details_, L"No physical disks could be opened.\r\n\r\nRun as administrator and check the log.");
+        EnableWindow(planButton_, FALSE);
+    } else {
+        SetWindowTextW(details_, L"Select a physical disk from the list. No drive is selected automatically.\r\n\r\n"
+                                 L"Supported SATA/NVMe SSDs allow full diagnostics, Linear Read, and Hardware Erase.\r\n"
+                                 L"Other disks (USB, HDD, RAID, virtual) open in read-only mode: Linear Read is available, Hardware Erase is disabled.");
         EnableWindow(planButton_, FALSE);
     }
 }
@@ -342,15 +355,136 @@ void MainWindow::SelectDisk(const std::size_t index) {
 void MainWindow::UpdateDetails() {
     if (selectedIndex_ >= disks_.size()) return;
     const auto& disk = disks_[selectedIndex_];
-    const std::wstring text = BuildDetails(disk);
+    const std::wstring text = BuildDiskDetails(disk, EraseEngine::Enabled());
     SetWindowTextW(details_, text.c_str());
-    EnableWindow(planButton_, disk.supported && disk.eraseCapabilities.recommended.has_value());
+    InvalidateRect(window_, nullptr, FALSE);
+    const auto& caps = disk.eraseCapabilities;
+    const bool anyMethod = HasSupportedEraseMethod(caps, disk.identity.interfaceType);
+    const bool canErase = !eraseRunning_ && !outcomeUncertain_ && disk.supported &&
+                          !disk.removable && disk.solidStateConfirmed &&
+                          disk.protocolIdentityConfirmed && anyMethod;
+    EnableWindow(planButton_, canErase);
+    EnableWindow(readTestButton_, !eraseRunning_ && !benchmarkOpen_ && !outcomeUncertain_ &&
+        CanLinearReadDisk(disk));
+}
+
+void MainWindow::StartReadBenchmark() {
+    if (eraseRunning_ || benchmarkOpen_ || outcomeUncertain_ || selectedIndex_ >= disks_.size()) return;
+    if (!CanLinearReadDisk(disks_[selectedIndex_])) return;
+    benchmarkOpen_ = true;
+    ShowReadBenchmark(window_, instance_, disks_[selectedIndex_], logger_);
+    benchmarkOpen_ = false;
+    UpdateDetails();
+}
+
+void MainWindow::StartErase() {
+    if (eraseRunning_ || benchmarkOpen_ || outcomeUncertain_ || selectedIndex_ >= disks_.size()) {
+        logger_.Write(L"[UI] StartErase ignored due to UI state guard.");
+        logger_.Write(L"================================================================");
+        return;
+    }
+    const auto& selectedDisk = disks_[selectedIndex_];
+    logger_.Write(L"[UI] Selected disk snapshot at Erase button press:");
+    logger_.WriteSnapshot(selectedDisk);
+    if (!selectedDisk.supported || selectedDisk.removable || !selectedDisk.solidStateConfirmed ||
+        !selectedDisk.protocolIdentityConfirmed) {
+        logger_.Write(L"[UI] StartErase blocked: selected disk is read-only / unsupported for hardware erase.");
+        logger_.Write(L"================================================================");
+        return;
+    }
+    EraseRequest request;
+    if (!ConfirmErase(window_, instance_, selectedDisk, request, logger_)) {
+        logger_.Write(L"[UI] StartErase ended without launching worker (confirmation not completed).");
+        logger_.Write(L"================================================================");
+        return;
+    }
+    eraseRunning_ = true;
+    for (const HWND control : {diskList_, refreshButton_, planButton_, readTestButton_}) EnableWindow(control, FALSE);
+    SetWindowTextW(status_, L"Checking drive identity and protected volumes...");
+    logger_.Write(L"[UI] Launching erase worker thread for PhysicalDrive" + std::to_wstring(request.selected.diskNumber) +
+                  L", method=" + ToString(request.method));
+    try {
+        eraseWorker_ = std::thread([this, request = std::move(request)]() mutable {
+            auto result = EraseEngine::Run(request, logger_, [this](const std::wstring& status) {
+                {
+                    std::lock_guard lock(operationMutex_);
+                    operationStatus_ = status;
+                }
+                PostMessageW(window_, kEraseProgressMessage, 0, 0);
+            });
+            if (!request.recoveryPassword.empty())
+                SecureZeroMemory(request.recoveryPassword.data(), request.recoveryPassword.size() * sizeof(wchar_t));
+            {
+                std::lock_guard lock(operationMutex_);
+                operationResult_ = std::move(result);
+            }
+            PostMessageW(window_, kEraseFinishedMessage, 0, 0);
+        });
+    } catch (const std::exception& ex) {
+        eraseRunning_ = false;
+        for (const HWND control : {diskList_, refreshButton_}) EnableWindow(control, TRUE);
+        UpdateDetails();
+        SetWindowTextW(status_, L"Cannot start erase worker. No command submitted.");
+        logger_.Write(L"[UI] Failed to start erase worker thread (" + Utf8ToWide(ex.what()) + L"). No command submitted.");
+        logger_.Write(L"================================================================");
+    }
+}
+
+void MainWindow::FinishErase() {
+    if (eraseWorker_.joinable()) eraseWorker_.join();
+    EraseResult result;
+    {
+        std::lock_guard lock(operationMutex_);
+        result = operationResult_;
+    }
+    eraseRunning_ = false;
+    outcomeUncertain_ = result.commandMayBeRunning || result.recoveryRequired;
+    EnableWindow(diskList_, TRUE);
+    EnableWindow(refreshButton_, TRUE);
+    logger_.Write(L"[UI] FinishErase: succeeded=" + std::to_wstring(result.succeeded ? 1 : 0) +
+                  L", commandMayBeRunning=" + std::to_wstring(result.commandMayBeRunning ? 1 : 0) +
+                  L", recoveryRequired=" + std::to_wstring(result.recoveryRequired ? 1 : 0) +
+                  L", outcomeUncertain=" + std::to_wstring(outcomeUncertain_ ? 1 : 0));
+    logger_.Write(L"[UI] Final erase message: " + result.message);
+    logger_.Write(L"================================================================");
+    std::wstring dialogText = result.message;
+    if (!logger_.Path().empty()) {
+        dialogText += L"\r\n\r\nDiagnostic log:\r\n" + logger_.Path().wstring();
+    }
+    MessageBoxW(window_, dialogText.c_str(), L"SSDWarden hardware erase result",
+                MB_OK | (result.succeeded ? MB_ICONINFORMATION : MB_ICONWARNING));
+    if (outcomeUncertain_) {
+        EnableWindow(planButton_, FALSE);
+        EnableWindow(readTestButton_, FALSE);
+        SetWindowTextW(status_, L"Completion/recovery requires attention. Further erase operations are blocked in this session.");
+    } else {
+        Refresh();
+        SetWindowTextW(status_, result.succeeded ? L"Hardware erase completed; select a drive to inspect."
+                                               : L"Erase was blocked or failed. See the diagnostic log.");
+    }
 }
 
 void MainWindow::PlanEraseInTestMode() {
-    if (selectedIndex_ >= disks_.size()) return;
+    if (selectedIndex_ >= disks_.size()) {
+        logger_.Write(L"[UI] PlanEraseInTestMode ignored: no disk selected.");
+        logger_.Write(L"================================================================");
+        return;
+    }
     const auto& disk = disks_[selectedIndex_];
-    if (!disk.supported || !disk.eraseCapabilities.recommended.has_value()) return;
+    logger_.WriteSnapshot(disk);
+    if (!disk.supported) {
+        logger_.Write(L"[UI] PlanEraseInTestMode blocked: disk is read-only / unsupported.");
+        logger_.Write(L"================================================================");
+        return;
+    }
+    if (!disk.eraseCapabilities.recommended.has_value()) {
+        const std::wstring message = L"No default full-clear method is advertised. Crypto erase is a manual option "
+            L"in the erase-enabled build; it does not guarantee performance recovery. No command submitted.";
+        logger_.Write(message);
+        logger_.Write(L"================================================================");
+        MessageBoxW(window_, message.c_str(), L"SSDWarden Safe/Test Mode", MB_OK | MB_ICONINFORMATION);
+        return;
+    }
 
     logger_.Write(L"TEST MODE");
     logger_.Write(L"Would execute: " + ToString(*disk.eraseCapabilities.recommended));
@@ -358,6 +492,7 @@ void MainWindow::PlanEraseInTestMode() {
     logger_.Write(L"Model: " + disk.identity.model);
     logger_.Write(L"Serial: " + disk.identity.serial);
     logger_.Write(L"No command submitted.");
+    logger_.Write(L"================================================================");
 
     const std::wstring message = L"TEST MODE\r\n\r\nWould execute:\r\n" +
                                  ToString(*disk.eraseCapabilities.recommended) +

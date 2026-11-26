@@ -1,5 +1,8 @@
 #include "common/Models.h"
 
+#include <windows.h>
+#include <winioctl.h>
+
 namespace ssdw {
 
 std::wstring ToString(const InterfaceType value) {
@@ -69,20 +72,66 @@ std::wstring ToString(const NvmeSanitizeState value) {
     return L"Reserved / unknown state";
 }
 
+std::wstring DescribeBusType(const unsigned int busType) {
+    switch (busType) {
+        case 0x00: return L"Unknown";
+        case 0x01: return L"SCSI";
+        case 0x02: return L"ATAPI";
+        case 0x03: return L"ATA";
+        case 0x04: return L"IEEE 1394";
+        case 0x05: return L"SSA";
+        case 0x06: return L"Fibre Channel";
+        case 0x07: return L"USB";
+        case 0x08: return L"RAID";
+        case 0x09: return L"iSCSI";
+        case 0x0A: return L"SAS";
+        case 0x0B: return L"SATA";
+        case 0x0C: return L"SD";
+        case 0x0D: return L"MMC";
+        case 0x0E: return L"Virtual";
+        case 0x0F: return L"File-Backed Virtual";
+        case 0x10: return L"Storage Spaces";
+        case 0x11: return L"NVMe";
+        case 0x12: return L"SCM";
+        case 0x13: return L"UFS";
+        default: return L"Bus#" + std::to_wstring(busType);
+    }
+}
+
+std::wstring DescribeTransport(const DeviceSnapshot& disk) {
+    if (disk.supported) return ToString(disk.identity.interfaceType);
+    const auto bus = static_cast<STORAGE_BUS_TYPE>(disk.busType);
+    if (bus == BusTypeSata) {
+        if (disk.removable) return L"SATA Removable";
+        return disk.solidStateConfirmed ? L"SATA SSD (read-only)" : L"SATA HDD / Non-SSD";
+    }
+    if (bus == BusTypeNvme) return disk.removable ? L"NVMe Removable" : L"NVMe (read-only)";
+    if (bus == BusTypeUsb) return disk.removable ? L"USB Removable" : L"USB Storage";
+    if (bus == BusTypeVirtual || bus == BusTypeFileBackedVirtual) return L"Virtual Disk";
+    if (bus == BusTypeSd || bus == BusTypeMmc) return L"SD/MMC";
+    if (bus != BusTypeUnknown) {
+        const auto name = DescribeBusType(disk.busType);
+        return disk.removable ? name + L" Removable" : name;
+    }
+    if (disk.identity.interfaceType == InterfaceType::Ata) return L"SATA (read-only)";
+    if (disk.identity.interfaceType == InterfaceType::Nvme) return L"NVMe (read-only)";
+    return L"Unsupported device";
+}
+
 std::optional<EraseMethod> SelectRecommendedEraseMethod(const EraseCapabilities& capabilities,
                                                         const InterfaceType interfaceType) {
     if (interfaceType == InterfaceType::Ata) {
         if (capabilities.ataSanitizeBlockErase == SupportState::Supported) {
             return EraseMethod::AtaSanitizeBlockErase;
         }
-        if (capabilities.ataSanitizeCryptoScramble == SupportState::Supported) {
-            return EraseMethod::AtaSanitizeCryptoScramble;
-        }
         if (capabilities.ataEnhancedSecurityErase == SupportState::Supported) {
             return EraseMethod::AtaEnhancedSecurityErase;
         }
         if (capabilities.ataSecurityErase == SupportState::Supported) {
             return EraseMethod::AtaSecurityErase;
+        }
+        if (capabilities.ataSanitizeOverwrite == SupportState::Supported) {
+            return EraseMethod::AtaSanitizeOverwrite;
         }
         return std::nullopt;
     }
@@ -91,14 +140,25 @@ std::optional<EraseMethod> SelectRecommendedEraseMethod(const EraseCapabilities&
         if (capabilities.nvmeSanitizeBlockErase == SupportState::Supported) {
             return EraseMethod::NvmeSanitizeBlockErase;
         }
-        if (capabilities.nvmeSanitizeCryptoErase == SupportState::Supported) {
-            return EraseMethod::NvmeSanitizeCryptoErase;
-        }
         if (capabilities.nvmeFormatSecureErase == SupportState::Supported) {
             return EraseMethod::NvmeFormatSecureErase;
         }
+        if (capabilities.nvmeSanitizeOverwrite == SupportState::Supported) {
+            return EraseMethod::NvmeSanitizeOverwrite;
+        }
     }
     return std::nullopt;
+}
+
+bool HasSupportedEraseMethod(const EraseCapabilities& capabilities, const InterfaceType interfaceType) {
+    if (SelectRecommendedEraseMethod(capabilities, interfaceType).has_value()) return true;
+    // Crypto-only devices remain usable through explicit method selection, but
+    // key rotation is not recommended for the full-clear/performance-use case.
+    if (interfaceType == InterfaceType::Ata)
+        return capabilities.ataSanitizeCryptoScramble == SupportState::Supported;
+    if (interfaceType == InterfaceType::Nvme)
+        return capabilities.nvmeSanitizeCryptoErase == SupportState::Supported;
+    return false;
 }
 
 }  // namespace ssdw
